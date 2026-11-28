@@ -934,7 +934,10 @@ class VideoCombineWithMask:
 
 
 NODE_CLASS_MAPPINGS = {LOAD_ID: LoadVideoWithMask, SAVE_ID: VideoCombineWithMask}
-NODE_DISPLAY_NAME_MAPPINGS = {LOAD_ID: LOAD_ID, SAVE_ID: SAVE_ID}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    LOAD_ID: "Load Video With Mask (Upload) (logic lite)",
+    SAVE_ID: "Video Combine With Mask (logic lite)",
+}
 
 _prompt_server = getattr(getattr(sys.modules.get("server"), "PromptServer", None), "instance", None)
 if _prompt_server is not None:

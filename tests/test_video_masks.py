@@ -276,7 +276,7 @@ class VideoSchemaTests(unittest.TestCase):
                             ("Temporal Mask Morphology", mask.TemporalMaskMorphology)):
             name = f"{title} (endman100)"
             self.assertIs(mask.NODE_CLASS_MAPPINGS[name], node)
-            self.assertEqual(mask.NODE_DISPLAY_NAME_MAPPINGS[name], name)
+            self.assertEqual(mask.NODE_DISPLAY_NAME_MAPPINGS[name], f"{title} (logic lite)")
             self.assertEqual(node.CATEGORY, "mask/video")
             self.assertEqual(node.RETURN_TYPES, ("MASK",))
             self.assertFalse(getattr(node, "INPUT_IS_LIST", False))

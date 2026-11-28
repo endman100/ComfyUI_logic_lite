@@ -78,8 +78,9 @@ class MaskRegistrationTests(unittest.TestCase):
             {key: cls.__name__ for key, cls in package._MASK_CLASS.items()},
             MASK_NODES,
         )
-        self.assertEqual(len(package.NODE_CLASS_MAPPINGS), 63 + 20 + 2)
-        self.assertEqual(package.NODE_CLASS_MAPPINGS, {**original, **package._MASK_CLASS, **package._VIDEO_IO_CLASS})
+        self.assertEqual(len(package.NODE_CLASS_MAPPINGS), 63 + 20 + 2 + 1)
+        self.assertEqual(package.NODE_CLASS_MAPPINGS, {**original, **package._MASK_CLASS, **package._VIDEO_IO_CLASS,
+                                                         **package._LOAD_VIDEO_CLASS})
         for key in MASK_NODES:
             node = package.NODE_CLASS_MAPPINGS[key]
             self.assertIsInstance(node.INPUT_TYPES(), dict)
@@ -87,24 +88,37 @@ class MaskRegistrationTests(unittest.TestCase):
 
     def test_preserves_display_names(self):
         package = self.package
-        self.assertEqual(package._MASK_DISPLAY, {key: key for key in MASK_NODES})
+        # Class keys stay unchanged (saved workflows); only the visible name moved to "(logic lite)".
+        self.assertEqual(package._MASK_DISPLAY,
+                         {key: key.replace("(endman100)", "(logic lite)") for key in MASK_NODES})
+        self.assertTrue(all("endman100" not in name for name in package.NODE_DISPLAY_NAME_MAPPINGS.values()))
+        self.assertTrue(all(name.endswith("(logic lite)")
+                            for key, name in package.NODE_DISPLAY_NAME_MAPPINGS.items() if "endman100" in key))
         self.assertEqual(package.NODE_DISPLAY_NAME_MAPPINGS, {
             **package._LOGIC_DISPLAY,
             **package._IMAGE_DISPLAY,
             **package._LORA_UTIL_DISPLAY,
             **package._MASK_DISPLAY,
             **package._VIDEO_IO_DISPLAY,
+            **package._LOAD_VIDEO_DISPLAY,
         })
         self.assertEqual(
             package.NODE_DISPLAY_NAME_MAPPINGS.keys(), package.NODE_CLASS_MAPPINGS.keys(),
         )
+
+    def test_registers_load_video_logic_lite_with_a_neutral_class_key(self):
+        package = self.package
+        self.assertEqual(set(package._LOAD_VIDEO_CLASS), {"LoadVideoLogicLite"})
+        self.assertIs(package.NODE_CLASS_MAPPINGS["LoadVideoLogicLite"], package._LOAD_VIDEO_CLASS["LoadVideoLogicLite"])
+        self.assertEqual(package.NODE_DISPLAY_NAME_MAPPINGS["LoadVideoLogicLite"], "Load Video (logic lite)")
+        self.assertEqual(package.NODE_CLASS_MAPPINGS["LoadVideoLogicLite"].RETURN_NAMES[-1], "has_audio")
 
     def test_serves_mask_extension_alongside_existing_extensions(self):
         web = Path(self.package.WEB_DIRECTORY)
         self.assertEqual(web, ROOT / "web_version" / "v2")
         for name in (
             "mask_and_mask_dynamic_inputs.js", "logiclite.js", "loraUtil.js",
-            "loadImageBatch.js", "showAny.js",
+            "loadImageBatch.js", "showAny.js", "load_video.js",
         ):
             self.assertTrue((web / name).is_file(), name)
 
