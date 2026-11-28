@@ -54,8 +54,46 @@ def _media_file(path):
             and any(path.is_relative_to(Path(root).resolve()) for root in roots))
 
 
+_UI_VIDEO_FORMATS = {
+    ".mov": "video/quicktime",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".m4v": "video/mp4",
+    ".avi": "video/x-msvideo",
+    ".gif": "image/gif",
+}
+
+
+def _history_video_items(paths):
+    """VHS_VideoCombine-compatible history items so hosts can collect outputs."""
+    items = []
+    roots = (
+        ("output", Path(folder_paths.get_output_directory()).resolve()),
+        ("temp", Path(folder_paths.get_temp_directory()).resolve()),
+    )
+    for path in paths:
+        path = Path(path).resolve()
+        if not path.is_file() or path.suffix.lower() not in _VIDEO_EXTENSIONS:
+            continue
+        for kind, root in roots:
+            if path.is_relative_to(root):
+                relative = path.relative_to(root)
+                parent = relative.parent.as_posix()
+                items.append({
+                    "filename": relative.name,
+                    "subfolder": "" if parent == "." else parent,
+                    "type": kind,
+                    "format": _UI_VIDEO_FORMATS.get(path.suffix.lower(), f"video/{path.suffix.lower().lstrip('.')}"),
+                    "fullpath": str(path),
+                })
+                break
+    return items
+
+
 def _media_ui(preview, raw, archive_root=None, source=None):
     token = uuid4().hex
+    original_raw = tuple(Path(path) for path in raw)
     if not all(_media_file(path) for path in raw):
         raw = ()
     _media[token] = (preview, tuple(raw), archive_root)
@@ -63,7 +101,14 @@ def _media_ui(preview, raw, archive_root=None, source=None):
     item = {"preview": f"{url}/preview", "raw": f"{url}/raw" if raw else None}
     if source is not None:
         item["source"] = source
-    return {"mask_video_previews": [item]}
+    ui = {"mask_video_previews": [item]}
+    # Keep the custom preview token for the ComfyUI frontend, and also emit
+    # standard VHS-style gifs entries (filename/subfolder/type) so RunPod
+    # and other hosts that scan history file items can return the video.
+    gifs = _history_video_items(original_raw)
+    if gifs:
+        ui["gifs"] = gifs
+    return ui
 
 
 def _zip_sequence(files, root):

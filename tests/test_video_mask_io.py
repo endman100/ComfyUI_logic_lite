@@ -92,7 +92,8 @@ class VideoMaskIOTests(unittest.TestCase):
         return io.LoadVideoWithMask().load_video(str(path), **kwargs)["result"][:5]
 
     def media(self, ui):
-        self.assertEqual(set(ui), {"mask_video_previews"})
+        self.assertIn("mask_video_previews", ui)
+        self.assertTrue(set(ui) <= {"mask_video_previews", "gifs"})
         item, = ui["mask_video_previews"]
         self.assertEqual(set(item) - {"source"}, {"preview", "raw"})
         self.assertRegex(item["preview"], r"^/logiclite/video-mask/[0-9a-f]{32}/preview$")
@@ -100,7 +101,49 @@ class VideoMaskIOTests(unittest.TestCase):
             self.assertEqual(item["raw"], item["preview"].removesuffix("preview") + "raw")
         return item, io._media[item["preview"].split("/")[-2]][0]
 
+    def test_media_ui_emits_vhs_style_gifs_for_output_and_temp_videos(self):
+        output_dir = Path(folders.get_output_directory()) / "shots" / "take_abcd"
+        temp_dir = Path(folders.get_temp_directory()) / "mask_video_xyz"
+        output_dir.mkdir(parents=True)
+        temp_dir.mkdir(parents=True)
+        output_video = output_dir / "video.mov"
+        temp_video = temp_dir / "video.webm"
+        manifest = output_dir / "manifest.json"
+        output_video.write_bytes(b"mov")
+        temp_video.write_bytes(b"webm")
+        manifest.write_text("{}", encoding="utf-8")
+        preview = output_dir / "preview.webm"
+        preview.write_bytes(b"preview")
+
+        ui = io._media_ui(preview, [output_video, manifest])
+        self.assertIn("mask_video_previews", ui)
+        self.media(ui)
+        self.assertEqual(ui["gifs"], [{
+            "filename": "video.mov",
+            "subfolder": "shots/take_abcd",
+            "type": "output",
+            "format": "video/quicktime",
+            "fullpath": str(output_video.resolve()),
+        }])
+
+        ui_temp = io._media_ui(temp_video, [temp_video])
+        self.assertEqual(ui_temp["gifs"], [{
+            "filename": "video.webm",
+            "subfolder": "mask_video_xyz",
+            "type": "temp",
+            "format": "video/webm",
+            "fullpath": str(temp_video.resolve()),
+        }])
+
+        # PNG/EXR sequences have no video file in raw, so gifs stay omitted.
+        frame = output_dir / "00000000.png"
+        frame.write_bytes(b"png")
+        ui_seq = io._media_ui(preview, [manifest, frame], archive_root=output_dir)
+        self.assertNotIn("gifs", ui_seq)
+        self.assertIn("mask_video_previews", ui_seq)
+
     def roundtrip(self, format, rgb_tolerance, alpha_tolerance):
+
         images, alpha = synthetic()
         paths, ui = self.save(images, alpha, format=format)
         rgb, mask, count, fps, info = self.load(paths[0], missing_alpha="error")
