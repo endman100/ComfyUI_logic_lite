@@ -176,6 +176,7 @@ function updatePlayback(state) {
 }
 
 function showPreviews(node, media) {
+    media = (media ?? []).filter(item => item?.preview);
     let state = node[PREVIEW_STATE];
     if (!state && !media.length) return;
     if (!state) {

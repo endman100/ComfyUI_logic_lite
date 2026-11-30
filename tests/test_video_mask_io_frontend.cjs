@@ -486,6 +486,17 @@ test("each batch result has its own raw download when available", async () => {
     assert.equal(elements.at(-1).href, `/prefix${second.raw}`);
 });
 
+test("缺少 preview 或 mask_video_previews 時不會建立破損的預覽元件", async () => {
+    const {node} = await fixture(SAVE_ID);
+    node.onExecuted({gifs: [{filename: "video.mov", type: "output"}]});
+    assert.equal(node.dom?.length ?? 0, 0);
+    node.onExecuted({mask_video_previews: [{preview: null, raw: "/logiclite/video-mask/test/raw"}]});
+    assert.equal(node.dom?.length ?? 0, 0);
+    node.onExecuted({mask_video_previews: [{preview: undefined, raw: null}, media]});
+    assert.equal(node.dom[0].container.children.length, 1);
+    assert.equal(node.dom[0].container.children[0].src, `/prefix${media.preview}`);
+});
+
 test("既有影片與遮罩節點不被新擴充掛鉤", async () => {
     for (const name of ["Video Mask Or (endman100)", "Temporal Mask Or (endman100)", "VHS_LoadVideo"]) {
         const {Node, original} = await fixture(name);

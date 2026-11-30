@@ -8,6 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +19,7 @@ from zipfile import ZipFile
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+import numpy as np
 import torch
 
 
@@ -46,7 +48,7 @@ io = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, {"folder_paths": folders, "comfy.utils": utils}):
     spec.loader.exec_module(io)
 
-PRORES, XQ, VP9, PNG, EXR, H264 = io.FORMATS
+PRORES, XQ, VP9, PNG, EXR, H264, HEVC = io.FORMATS
 
 
 def synthetic(frames=3, height=24, width=32):
@@ -141,6 +143,42 @@ class VideoMaskIOTests(unittest.TestCase):
         ui_seq = io._media_ui(preview, [manifest, frame], archive_root=output_dir)
         self.assertNotIn("gifs", ui_seq)
         self.assertIn("mask_video_previews", ui_seq)
+
+        ui_no_preview = io._media_ui(None, [output_video, manifest])
+        self.assertNotIn("mask_video_previews", ui_no_preview)
+        self.assertEqual(ui_no_preview["gifs"], ui["gifs"])
+
+    def _require_hevc_alpha(self):
+        self.require_codec("libx265")
+        if not io.ffmpeg_supports_hevc_alpha(io.find_hevc_alpha_ffmpeg()):
+            self.skipTest("目前 ffmpeg 的 libx265 不支援 yuva420p")
+
+    def test_disable_preview_skips_preview_webm_but_keeps_gifs(self):
+        self._require_hevc_alpha()
+        images, alpha = synthetic()
+        with patch.object(io, "_write_preview", wraps=io._write_preview) as write_preview:
+            paths, ui = self.save(images, alpha, format=HEVC, disable_preview=True)
+        write_preview.assert_not_called()
+        self.assertFalse(Path(paths[0]).with_name("preview.webm").exists())
+        self.assertNotIn("mask_video_previews", ui)
+        self.assertEqual(ui["gifs"], [{
+            "filename": "video.mov",
+            "subfolder": Path(paths[0]).parent.relative_to(self.root / "output").as_posix(),
+            "type": "output",
+            "format": "video/quicktime",
+            "fullpath": str(Path(paths[0]).resolve()),
+        }])
+
+    def test_disable_preview_false_still_writes_preview(self):
+        self._require_hevc_alpha()
+        self.require_codec("libvpx-vp9")
+        images, alpha = synthetic()
+        with patch.object(io, "_write_preview", wraps=io._write_preview) as write_preview:
+            paths, ui = self.save(images, alpha, format=HEVC, disable_preview=False)
+        write_preview.assert_called_once()
+        self.media(ui)
+        self.assertTrue(Path(paths[0]).with_name("preview.webm").is_file())
+        self.assertEqual(ui["gifs"][0]["filename"], "video.mov")
 
     def roundtrip(self, format, rgb_tolerance, alpha_tolerance):
 
@@ -293,6 +331,60 @@ class VideoMaskIOTests(unittest.TestCase):
         self.require_codec("libvpx-vp9")
         paths, _, _ = self.roundtrip(VP9, 0.04, 1 / 255 + 0.0001)
         self.assertFalse(Path(paths[0]).with_name("preview.webm").exists())
+
+    def test_hevc_alpha_preflight_rejects_unsupported_ffmpeg(self):
+        candidates = [Path("/usr/bin/ffmpeg"), Path(r"C:\Windows\System32\ffmpeg.exe")]
+        try:
+            from imageio_ffmpeg import get_ffmpeg_exe
+            candidates.append(Path(get_ffmpeg_exe()))
+        except (ImportError, RuntimeError, OSError):
+            pass
+        which = shutil.which("ffmpeg")
+        if which:
+            candidates.append(Path(which))
+        ffmpeg = next((str(path) for path in candidates
+                       if path.is_file() and not io.ffmpeg_supports_hevc_alpha(str(path))), None)
+        if ffmpeg is None:
+            self.skipTest("沒有缺少 yuva420p 的 ffmpeg 可驗證前置檢查")
+        with patch.dict(os.environ, {"LOGIC_LITE_FFMPEG": ffmpeg}, clear=False):
+            io._HEVC_ALPHA_SUPPORT.clear()
+            with self.assertRaisesRegex(RuntimeError, "yuva420p"):
+                io.find_hevc_alpha_ffmpeg()
+            images, alpha = synthetic()
+            with self.assertRaisesRegex(RuntimeError, "yuva420p"):
+                self.save(images, alpha, format=HEVC)
+
+    def test_roundtrip_hevc_alpha(self):
+        self.require_codec("libx265")
+        ffmpeg = io.find_hevc_alpha_ffmpeg()
+        if not io.ffmpeg_supports_hevc_alpha(ffmpeg):
+            self.skipTest("目前 ffmpeg 的 libx265 不支援 yuva420p")
+        images, alpha = synthetic()
+        paths, ui = self.save(images, alpha, format=HEVC)
+        self.media(ui)
+        probe = subprocess.run(
+            [self.ffprobe, "-v", "error", "-show_streams", "-show_format", "-of", "json", paths[0]],
+            capture_output=True, text=True, check=True,
+        )
+        info = json.loads(probe.stdout)
+        video = next(stream for stream in info["streams"] if stream.get("codec_type") == "video")
+        self.assertEqual(video.get("codec_name"), "hevc")
+        self.assertEqual(video.get("codec_tag_string"), "hvc1")
+        self.assertTrue(Path(paths[0]).with_name("preview.webm").exists())
+        # ffprobe 常把 HEVC alpha 回報成 yuv420p；改用支援 alpha 的 ffmpeg 解回 RGBA 檢查。
+        raw = Path(paths[0]).with_name("decoded.rgba")
+        height, width = images.shape[1:3]
+        subprocess.run(
+            [ffmpeg, "-y", "-v", "error", "-i", paths[0], "-pix_fmt", "rgba", "-f", "rawvideo", str(raw)],
+            check=True,
+        )
+        decoded = torch.from_numpy(np.fromfile(raw, dtype=np.uint8).reshape(len(images), height, width, 4).astype("float32") / 255)
+        rgb_error = (decoded[..., :3] - images).abs().max().item()
+        alpha_error = (decoded[..., 3] - alpha).abs().max().item()
+        inverted = (decoded[..., 3] - (1 - alpha)).abs().max().item()
+        self.assertLessEqual(rgb_error, 0.08)
+        self.assertLessEqual(alpha_error, 1 / 255 + 0.02)
+        self.assertGreater(inverted, alpha_error)
 
     def test_roundtrip_png16(self):
         self.require_codec("png")

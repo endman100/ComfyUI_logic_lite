@@ -35,6 +35,7 @@ FORMATS = {
     "[mask] PNG16 RGBA sequence": ("png", "png", "16"),
     "[mask] EXR float sequence": ("exr", "exr", "float"),
     "[no mask] H.264 (.mp4)": ("h264", "mp4", "8"),
+    "[mask] HEVC alpha (.mov)": ("hevc_alpha", "mov", "8"),
 }
 LOAD_ID = "Load Video With Mask (Upload) (endman100)"
 SAVE_ID = "Video Combine With Mask (endman100)"
@@ -92,16 +93,17 @@ def _history_video_items(paths):
 
 
 def _media_ui(preview, raw, archive_root=None, source=None):
-    token = uuid4().hex
     original_raw = tuple(Path(path) for path in raw)
-    if not all(_media_file(path) for path in raw):
-        raw = ()
-    _media[token] = (preview, tuple(raw), archive_root)
-    url = f"{_MEDIA_ROUTE}/{token}"
-    item = {"preview": f"{url}/preview", "raw": f"{url}/raw" if raw else None}
-    if source is not None:
-        item["source"] = source
-    ui = {"mask_video_previews": [item]}
+    ui = {}
+    if preview is not None:
+        token = uuid4().hex
+        media_raw = original_raw if all(_media_file(path) for path in raw) else ()
+        _media[token] = (preview, media_raw, archive_root)
+        url = f"{_MEDIA_ROUTE}/{token}"
+        item = {"preview": f"{url}/preview", "raw": f"{url}/raw" if media_raw else None}
+        if source is not None:
+            item["source"] = source
+        ui["mask_video_previews"] = [item]
     # Keep the custom preview token for the ComfyUI frontend, and also emit
     # standard VHS-style gifs entries (filename/subfolder/type) so RunPod
     # and other hosts that scan history file items can return the video.
@@ -196,6 +198,89 @@ def find_ffprobe(ffmpeg):
     if not found:
         raise RuntimeError("找不到 ffprobe；請安裝 ffmpeg 工具組，或設定 LOGIC_LITE_FFPROBE")
     return found
+
+
+_HEVC_ALPHA_SUPPORT = {}
+_HEVC_ALPHA_ERROR = (
+    "目前的 ffmpeg 不支援 libx265 的 yuva420p（HEVC + Alpha）。"
+    "請使用 FFmpeg 8.0 以上，且 x265 需以 ENABLE_ALPHA=ON 編譯；"
+    "或設定 LOGIC_LITE_FFMPEG 指向該版本。"
+)
+
+
+def ffmpeg_supports_hevc_alpha(ffmpeg):
+    """檢查 ffmpeg 的 libx265 能否真的編碼 yuva420p（結果依路徑與檔案時間快取）。
+
+    只看 `ffmpeg -h encoder=libx265` 不夠：部分 Windows 建置會列出 yuva420p，
+    但實際 libx265 未開 ENABLE_ALPHA，編碼時會報 does not support alpha。
+    """
+    try:
+        key = (ffmpeg, os.path.getmtime(ffmpeg), os.path.getsize(ffmpeg))
+    except OSError:
+        key = (ffmpeg, None, None)
+    cached = _HEVC_ALPHA_SUPPORT.get(key)
+    if cached is not None:
+        return cached
+    help_result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-h", "encoder=libx265"],
+        capture_output=True, text=True, errors="replace",
+    )
+    help_text = f"{help_result.stdout}\n{help_result.stderr}"
+    if help_result.returncode != 0 or "yuva420p" not in help_text:
+        _HEVC_ALPHA_SUPPORT[key] = False
+        return False
+    # 16x16 yuva420p：Y 256 + U 64 + V 64 + A 256
+    raw = (b"\x80" * 256) + (b"\x80" * 64) + (b"\x80" * 64) + (b"\xff" * 256)
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "hevc_alpha_probe.mov"
+        probe = subprocess.run(
+            [ffmpeg, "-y", "-hide_banner", "-v", "error",
+             "-f", "rawvideo", "-pixel_format", "yuva420p", "-video_size", "16x16",
+             "-framerate", "1", "-i", "pipe:0", "-frames:v", "1",
+             "-c:v", "libx265", "-pix_fmt", "+yuva420p", "-preset", "ultrafast",
+             "-an", "-f", "mov", str(dest)],
+            input=raw, capture_output=True,
+        )
+        log = ((probe.stdout or b"") + b"\n" + (probe.stderr or b"")).decode("utf-8", "replace")
+        supported = (
+            probe.returncode == 0
+            and dest.is_file()
+            and dest.stat().st_size > 0
+            and "does not support alpha" not in log
+        )
+    _HEVC_ALPHA_SUPPORT[key] = supported
+    return supported
+
+
+def find_hevc_alpha_ffmpeg(preferred=None):
+    """優先使用可編碼 yuva420p 的 ffmpeg。若已設定 LOGIC_LITE_FFMPEG，該路徑必須本身支援。"""
+    override = os.environ.get("LOGIC_LITE_FFMPEG")
+    if override:
+        found = shutil.which(override)
+        if not found:
+            raise RuntimeError("LOGIC_LITE_FFMPEG 指向不存在或不可執行的 ffmpeg")
+        if not ffmpeg_supports_hevc_alpha(found):
+            raise RuntimeError(_HEVC_ALPHA_ERROR)
+        return found
+    candidates = [preferred]
+    try:
+        from imageio_ffmpeg import get_ffmpeg_exe
+        candidates.append(get_ffmpeg_exe())
+    except (ImportError, RuntimeError, OSError):
+        pass
+    candidates.append(os.environ.get("VHS_FORCE_FFMPEG_PATH"))
+    candidates.extend(getattr(module, "ffmpeg_path", None) for name, module in tuple(sys.modules.items())
+                      if name.endswith("videohelpersuite.utils"))
+    candidates.append(shutil.which("ffmpeg"))
+    seen = set()
+    for candidate in candidates:
+        found = shutil.which(candidate) if candidate else None
+        if not found or found in seen:
+            continue
+        seen.add(found)
+        if ffmpeg_supports_hevc_alpha(found):
+            return found
+    raise RuntimeError(_HEVC_ALPHA_ERROR)
 
 
 def _probe(path, ffmpeg, input_flags=()):
@@ -735,6 +820,8 @@ def _rgba_chunks(images, mask, repetitions, half=False, mask_only=False, preview
 
 def _encode(destination, kind, depth, images, mask, frame_rate, repetitions, ffmpeg,
             mask_only=False, preview_size=None, progress=None, audio_args=(), audio=None, order=None, crf=18):
+    if kind == "hevc_alpha":
+        ffmpeg = find_hevc_alpha_ffmpeg(ffmpeg)
     height, width = preview_size or images.shape[1:3]
     floating = kind == "exr"
     raw_format = "rgba" if kind == "preview" else ("gbrapf32le" if floating else "rgba64le")
@@ -757,6 +844,15 @@ def _encode(destination, kind, depth, images, mask, frame_rate, repetitions, ffm
                    "-compression", "zip16", "-start_number", "0"]
     elif kind == "h264":
         output += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf), "-movflags", "+faststart"]
+    elif kind == "hevc_alpha":
+        output += [
+            "-vf", "scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuva420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+            "-c:v", "libx265", "-pix_fmt", "+yuva420p", "-profile:v", "main",
+            "-preset", "medium", "-b:v", "2500k", "-x265-params", "info=0",
+            "-tag:v", "hvc1",
+            "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709",
+            "-movflags", "+faststart", "-f", "mov",
+        ]
     with tempfile.TemporaryFile() as log, ExitStack() as files:
         if audio is not None:
             waveform, sample_rate = audio
@@ -766,7 +862,7 @@ def _encode(destination, kind, depth, images, mask, frame_rate, repetitions, ffm
             audio_path = Path(files.enter_context(tempfile.TemporaryDirectory())) / "waveform.f32"
             pcm = waveform[0, :, :samples].detach().to(device="cpu", dtype=torch.float32).transpose(0, 1).numpy()
             np.asarray(pcm, dtype="<f4").tofile(audio_path)
-            codec = {"vp9": "libopus", "prores": "pcm_s16le", "prores_xq": "pcm_s16le", "h264": "aac"}[kind]
+            codec = {"vp9": "libopus", "prores": "pcm_s16le", "prores_xq": "pcm_s16le", "h264": "aac", "hevc_alpha": "pcm_s16le"}[kind]
             audio_args = ["-f", "f32le", "-ar", str(sample_rate), "-ac", str(waveform.shape[1]), "-i", str(audio_path),
                           "-map", "0:v:0", "-map", "1:a:0", "-af", f"apad,atrim=duration={duration}", "-c:a", codec]
         command += [*(audio_args or ("-an",)), *output, "-threads", "2", str(destination)]
@@ -849,10 +945,11 @@ class VideoCombineWithMask:
             "save_output": ("BOOLEAN", {"default": True}),
             "mask_mode": (["error", "separate_png", "ignore"], {"default": "error", "tooltip": "不支援 alpha 的格式：報錯／另存 PNG16 遮罩序列／忽略遮罩"}),
             "save_mask_sequence": ("BOOLEAN", {"default": False, "tooltip": "不論主格式是否支援 alpha，額外保存可重載 MASK 的 PNG16 序列"}),
-            "bit_depth": (["auto", "8", "12", "16", "half", "float"], {"default": "auto", "tooltip": "auto：ProRes 要求 12-bit（實際精度受編碼器限制）、VP9/H.264 8、PNG 16、EXR float；EXR 另可選 half"}),
+            "bit_depth": (["auto", "8", "12", "16", "half", "float"], {"default": "auto", "tooltip": "auto：ProRes 要求 12-bit（實際精度受編碼器限制）、VP9/HEVC/H.264 8、PNG 16、EXR float；EXR 另可選 half"}),
             "pingpong": ("BOOLEAN", {"default": False, "tooltip": "正向播放後反向播放，首尾格不重複"}),
         }, "optional": {"mask": ("MASK",), "audio": ("AUDIO",),
-                        "crf": ("INT", {"default": 18, "min": 0, "max": 51, "tooltip": "僅 H.264。數值越低，畫質越高"})}}
+                        "crf": ("INT", {"default": 18, "min": 0, "max": 51, "tooltip": "僅 H.264。數值越低，畫質越高"}),
+                        "disable_preview": ("BOOLEAN", {"default": False, "tooltip": "略過 preview.webm，只輸出成品；history / gifs 仍會收到輸出檔"})}}
 
     RETURN_TYPES = ("STRING",)
     RETURN_NAMES = ("filenames",)
@@ -863,7 +960,8 @@ class VideoCombineWithMask:
 
     def combine_video(self, images, frame_rate=24.0, loop_count=0, filename_prefix="mask_video",
                       format="[mask] ProRes 4444 (.mov)", save_output=True, mask_mode="error",
-                      save_mask_sequence=False, bit_depth="auto", mask=None, audio=None, pingpong=False, crf=18):
+                      save_mask_sequence=False, bit_depth="auto", mask=None, audio=None, pingpong=False, crf=18,
+                      disable_preview=False):
         mask = _validate_images(images, mask)
         frame_rate = _rate(frame_rate, "frame_rate")
         repetitions = _integer(loop_count, "loop_count", 0) + 1
@@ -883,16 +981,17 @@ class VideoCombineWithMask:
         has_mask = mask is not None or images.shape[-1] == 4
         if kind == "h264" and has_mask and mask_mode == "error":
             raise ValueError("H.264 不支援 alpha；mask_mode 請選 separate_png 或 ignore")
-        if kind in ("h264", "vp9") and any(size % 2 for size in images.shape[1:3]):
-            raise ValueError("H.264／VP9 的 4:2:0 格式需要偶數寬高；不會自動裁切或補邊")
-        ffmpeg = find_ffmpeg()
+        if kind in ("h264", "vp9", "hevc_alpha") and any(size % 2 for size in images.shape[1:3]):
+            raise ValueError("H.264／VP9／HEVC 的 4:2:0 格式需要偶數寬高；不會自動裁切或補邊")
+        ffmpeg = find_hevc_alpha_ffmpeg() if kind == "hevc_alpha" else find_ffmpeg()
         extra_mask = has_mask and (save_mask_sequence or (kind == "h264" and mask_mode == "separate_png"))
         order = None
         if pingpong and len(images) > 2:
             order = torch.cat((torch.arange(len(images)), torch.arange(len(images) - 2, 0, -1)))
         cycle = len(images) if order is None else len(order)
         frame_count = cycle * repetitions
-        preview_frames = len(range(cycle)[_preview_sampling(frame_rate)[0]]) if kind != "vp9" else 0
+        disable_preview = bool(disable_preview)
+        preview_frames = 0 if disable_preview or kind == "vp9" else len(range(cycle)[_preview_sampling(frame_rate)[0]])
         # Finish only after FFmpeg has flushed its last pass and the output is registered.
         progress = ProgressBar(frame_count * (1 + extra_mask) + preview_frames + 1)
         directory = _output_directory(filename_prefix, save_output)
@@ -916,11 +1015,13 @@ class VideoCombineWithMask:
         manifest = directory / "manifest.json"
         manifest.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
         paths.append(str(manifest))
-        preview = destination
-        if kind != "vp9":
-            preview = directory / "preview.webm"
-            _write_preview(preview, images, mask, frame_rate, ffmpeg, progress=progress,
-                           audio_path=destination if audio is not None else None, order=order)
+        preview = None
+        if not disable_preview:
+            preview = destination
+            if kind != "vp9":
+                preview = directory / "preview.webm"
+                _write_preview(preview, images, mask, frame_rate, ffmpeg, progress=progress,
+                               audio_path=destination if audio is not None else None, order=order)
         raw = [destination]
         if sequence:
             raw = [manifest, *(destination.with_name(destination.name % index) for index in range(frame_count))]
