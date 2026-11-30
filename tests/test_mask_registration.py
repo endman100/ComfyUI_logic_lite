@@ -39,12 +39,14 @@ def load_package():
         "nodes", "folder_paths", "comfy", "comfy.utils",
         "comfy.model_management", "comfy.sdxl_clip", "cv2",
         "torch", "torch.nn", "torch.nn.functional",
+        "aiohttp", "aiohttp.web", "aiohttp.helpers",
     )}
     stubs["nodes"].NODE_CLASS_MAPPINGS = {}
     stubs["nodes"].MAX_RESOLUTION = 16384
     stubs["nodes"].LoraLoader = type("LoraLoader", (), {})
     stubs["folder_paths"].get_input_directory = lambda: str(ROOT / "input")
     stubs["comfy.utils"].ProgressBar = object
+    stubs["aiohttp.helpers"].content_disposition_header = lambda *args, **kwargs: ""
     for name in ("SDXLClipModel", "SDXLRefinerClipModel", "SDXLClipG"):
         setattr(stubs["comfy.sdxl_clip"], name, type(name, (), {}))
     for name, module in stubs.items():
@@ -78,9 +80,9 @@ class MaskRegistrationTests(unittest.TestCase):
             {key: cls.__name__ for key, cls in package._MASK_CLASS.items()},
             MASK_NODES,
         )
-        self.assertEqual(len(package.NODE_CLASS_MAPPINGS), 63 + 20 + 2 + 1)
+        self.assertEqual(len(package.NODE_CLASS_MAPPINGS), 63 + 20 + 2 + 1 + 1)
         self.assertEqual(package.NODE_CLASS_MAPPINGS, {**original, **package._MASK_CLASS, **package._VIDEO_IO_CLASS,
-                                                         **package._LOAD_VIDEO_CLASS})
+                                                         **package._LOAD_VIDEO_CLASS, **package._VIDEO_INFO_CLASS})
         for key in MASK_NODES:
             node = package.NODE_CLASS_MAPPINGS[key]
             self.assertIsInstance(node.INPUT_TYPES(), dict)
@@ -101,6 +103,7 @@ class MaskRegistrationTests(unittest.TestCase):
             **package._MASK_DISPLAY,
             **package._VIDEO_IO_DISPLAY,
             **package._LOAD_VIDEO_DISPLAY,
+            **package._VIDEO_INFO_DISPLAY,
         })
         self.assertEqual(
             package.NODE_DISPLAY_NAME_MAPPINGS.keys(), package.NODE_CLASS_MAPPINGS.keys(),
@@ -112,6 +115,17 @@ class MaskRegistrationTests(unittest.TestCase):
         self.assertIs(package.NODE_CLASS_MAPPINGS["LoadVideoLogicLite"], package._LOAD_VIDEO_CLASS["LoadVideoLogicLite"])
         self.assertEqual(package.NODE_DISPLAY_NAME_MAPPINGS["LoadVideoLogicLite"], "Load Video (logic lite)")
         self.assertEqual(package.NODE_CLASS_MAPPINGS["LoadVideoLogicLite"].RETURN_NAMES[-1], "has_audio")
+
+    def test_registers_video_info_logic_lite_with_a_neutral_class_key(self):
+        package = self.package
+        self.assertEqual(set(package._VIDEO_INFO_CLASS), {"VideoInfoLogicLite"})
+        self.assertIs(package.NODE_CLASS_MAPPINGS["VideoInfoLogicLite"], package._VIDEO_INFO_CLASS["VideoInfoLogicLite"])
+        self.assertEqual(package.NODE_DISPLAY_NAME_MAPPINGS["VideoInfoLogicLite"], "Video Info (logic lite)")
+        node = package.NODE_CLASS_MAPPINGS["VideoInfoLogicLite"]
+        self.assertEqual(node.INPUT_TYPES()["required"]["video_info"][0],
+                         package.NODE_CLASS_MAPPINGS["LoadVideoLogicLite"].RETURN_TYPES[3])
+        self.assertEqual(node.RETURN_NAMES[0], "source_fps")
+        self.assertEqual(node.RETURN_NAMES[5], "loaded_fps")
 
     def test_serves_mask_extension_alongside_existing_extensions(self):
         web = Path(self.package.WEB_DIRECTORY)
