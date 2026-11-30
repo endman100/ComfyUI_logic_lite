@@ -145,7 +145,9 @@ class VideoMaskIOTests(unittest.TestCase):
         self.assertIn("mask_video_previews", ui_seq)
 
         ui_no_preview = io._media_ui(None, [output_video, manifest])
-        self.assertNotIn("mask_video_previews", ui_no_preview)
+        item, = ui_no_preview["mask_video_previews"]
+        self.assertIsNone(item["preview"])
+        self.assertRegex(item["raw"], r"^/logiclite/video-mask/[0-9a-f]{32}/raw$")
         self.assertEqual(ui_no_preview["gifs"], ui["gifs"])
 
     def _require_hevc_alpha(self):
@@ -153,21 +155,39 @@ class VideoMaskIOTests(unittest.TestCase):
         if not io.ffmpeg_supports_hevc_alpha(io.find_hevc_alpha_ffmpeg()):
             self.skipTest("目前 ffmpeg 的 libx265 不支援 yuva420p")
 
-    def test_disable_preview_skips_preview_webm_but_keeps_gifs(self):
+    def test_disable_preview_skips_preview_webm_but_keeps_gifs_and_raw_download(self):
         self._require_hevc_alpha()
         images, alpha = synthetic()
         with patch.object(io, "_write_preview", wraps=io._write_preview) as write_preview:
             paths, ui = self.save(images, alpha, format=HEVC, disable_preview=True)
         write_preview.assert_not_called()
-        self.assertFalse(Path(paths[0]).with_name("preview.webm").exists())
-        self.assertNotIn("mask_video_previews", ui)
+        output = Path(paths[0])
+        self.assertFalse(output.with_name("preview.webm").exists())
         self.assertEqual(ui["gifs"], [{
             "filename": "video.mov",
-            "subfolder": Path(paths[0]).parent.relative_to(self.root / "output").as_posix(),
+            "subfolder": output.parent.relative_to(self.root / "output").as_posix(),
             "type": "output",
             "format": "video/quicktime",
-            "fullpath": str(Path(paths[0]).resolve()),
+            "fullpath": str(output.resolve()),
         }])
+        item, = ui["mask_video_previews"]
+        self.assertIsNone(item["preview"])
+        self.assertRegex(item["raw"], r"^/logiclite/video-mask/[0-9a-f]{32}/raw$")
+        routes = web.RouteTableDef()
+        io._register_media_route(routes)
+        app = web.Application()
+        app.add_routes(routes)
+
+        async def check_routes():
+            async with TestClient(TestServer(app)) as client:
+                async with client.get(item["raw"]) as response:
+                    self.assertEqual(response.status, 200)
+                    self.assertIn('filename="video.mov"', response.headers["Content-Disposition"])
+                    self.assertEqual(await response.read(), output.read_bytes())
+                async with client.get(item["raw"].removesuffix("raw") + "preview") as response:
+                    self.assertEqual(response.status, 404)
+
+        asyncio.run(check_routes())
 
     def test_disable_preview_false_still_writes_preview(self):
         self._require_hevc_alpha()
@@ -927,7 +947,7 @@ class VideoIORegistrationTests(unittest.TestCase):
             self.assertIsInstance(node.INPUT_TYPES(), dict)
             self.assertTrue(callable(getattr(node, node.FUNCTION)))
         formats = io.VideoCombineWithMask.INPUT_TYPES()["required"]["format"][0]
-        self.assertEqual(sum(name.startswith("[mask]") for name in formats), 5)
+        self.assertEqual(sum(name.startswith("[mask]") for name in formats), 6)
         self.assertEqual(sum(name.startswith("[no mask]") for name in formats), 1)
 
 

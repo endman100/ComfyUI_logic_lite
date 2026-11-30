@@ -486,15 +486,46 @@ test("each batch result has its own raw download when available", async () => {
     assert.equal(elements.at(-1).href, `/prefix${second.raw}`);
 });
 
-test("缺少 preview 或 mask_video_previews 時不會建立破損的預覽元件", async () => {
+test("missing or empty media items do not create preview widgets", async () => {
     const {node} = await fixture(SAVE_ID);
     node.onExecuted({gifs: [{filename: "video.mov", type: "output"}]});
-    assert.equal(node.dom?.length ?? 0, 0);
-    node.onExecuted({mask_video_previews: [{preview: null, raw: "/logiclite/video-mask/test/raw"}]});
-    assert.equal(node.dom?.length ?? 0, 0);
+    assert.equal(node.dom.length, 0);
+    node.onExecuted({mask_video_previews: [null, {}, {preview: "", raw: null}]});
+    assert.equal(node.dom.length, 0);
     node.onExecuted({mask_video_previews: [{preview: undefined, raw: null}, media]});
     assert.equal(node.dom[0].container.children.length, 1);
     assert.equal(node.dom[0].container.children[0].src, `/prefix${media.preview}`);
+});
+
+test("raw-only results show a compact download button without a video", async () => {
+    const {node, elements} = await fixture(SAVE_ID);
+    for (const preview of [null, ""]) {
+        node.onExecuted({mask_video_previews: [{preview, raw: media.raw}]});
+        const [widget] = node.dom;
+        assert.equal(widget.hidden, false);
+        const [button] = widget.container.children;
+        assert.deepEqual(widget.container.children.map(element => element.tag), ["button"]);
+        assert.ok(!elements.some(element => element.tag === "video"));
+        assert.equal(button.textContent, "Download raw");
+        assert.equal(widget.options.getMinHeight(), 20 + parseInt(button.style.height, 10));
+        assert.ok(node.size[1] < 460);
+        button.events.click();
+        const link = elements.at(-1);
+        assert.equal(link.href, `/prefix${media.raw}`);
+        assert.equal(link.download, "");
+        assert.ok(link.clicked && link.removed);
+    }
+    node.onExecuted({mask_video_previews: [media, {preview: null, raw: media.raw}]});
+    const [widget] = node.dom;
+    const [video, button] = widget.container.children;
+    assert.deepEqual([video.tag, button.tag], ["video", "button"]);
+    menuItems(node).find(item => item.content === "Hide preview").callback();
+    assert.equal(video.style.display, "none");
+    assert.equal(widget.hidden, false);
+    assert.ok(node.size[1] < 460);
+    node.onExecuted({mask_video_previews: [{preview: "", raw: null}]});
+    assert.equal(widget.hidden, true);
+    assert.equal(widget.container.children.length, 0);
 });
 
 test("既有影片與遮罩節點不被新擴充掛鉤", async () => {

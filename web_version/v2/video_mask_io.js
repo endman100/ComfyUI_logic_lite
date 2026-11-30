@@ -10,6 +10,7 @@ const LOAD_SETTINGS = ["video", "source_path", "frame_load_cap", "skip_first_fra
     "force_rate", "custom_width", "custom_height", "sequence_fps", "missing_alpha"];
 const SEQUENCE_FILE = /\.(png|exr)$/i;
 const VIDEO_FILE = /\.(avi|flv|gif|m4v|mkv|mov|mp4|mpeg|mpg|mts|m2ts|ts|webm|wmv)$/i;
+const RAW_DOWNLOAD_HEIGHT = 24;
 const previews = new Set();
 
 function rememberVideo(widget, selected) {
@@ -175,19 +176,25 @@ function updatePlayback(state) {
     }
 }
 
+function updatePreviewVisibility(state) {
+    for (const video of state.videos) video.style.display = state.hidden ? "none" : "block";
+    state.widget.hidden = state.container.hidden = !state.rawOnlyCount && (state.hidden || !state.videos.length);
+}
+
 function showPreviews(node, media) {
-    media = (media ?? []).filter(item => item?.preview);
+    media = (media ?? []).filter(item => item?.preview || item?.raw);
     let state = node[PREVIEW_STATE];
     if (!state && !media.length) return;
     if (!state) {
         const container = document.createElement("div");
         container.style.pointerEvents = "none";
-        state = {node, container, videos: [], raw: [], paused: false, hidden: false, muted: false};
+        state = {node, container, videos: [], raw: [], rawOnlyCount: 0, paused: false, hidden: false, muted: false};
         const previewHeight = () => {
             const padding = (state.widget?.margin ?? 10) * 2;
             const width = Math.max(1, node.size[0] - padding);
-            return padding + state.videos.reduce((height, video) =>
+            const videoHeight = state.hidden ? 0 : state.videos.reduce((height, video) =>
                 height + width * (video.videoHeight / video.videoWidth || 9 / 16), 0);
+            return padding + videoHeight + state.rawOnlyCount * RAW_DOWNLOAD_HEIGHT;
         };
         let lastWidth = node.size[0];
         state.widget = node.addDOMWidget("mask_video_preview", "video", container, {
@@ -199,15 +206,29 @@ function showPreviews(node, media) {
             },
         });
         node[PREVIEW_STATE] = state;
-        previews.add(state);
     }
     releaseVideos(state);
     state.raw = media.map(item => item.raw);
-    state.sources = media.map(item => item.source);
+    state.sources = media.filter(item => item.preview).map(item => item.source);
+    state.rawOnlyCount = 0;
     for (const item of media) {
+        if (!item.preview) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = "Download raw";
+            Object.assign(button.style, {
+                display: "block", width: "100%", height: `${RAW_DOWNLOAD_HEIGHT}px`, boxSizing: "border-box",
+                background: "var(--comfy-input-bg)", color: "var(--input-text)",
+                border: "1px solid var(--border-color)", borderRadius: "4px", cursor: "pointer", pointerEvents: "auto",
+            });
+            button.addEventListener("click", () => downloadFile(api.apiURL(item.raw)));
+            state.container.append(button);
+            state.rawOnlyCount++;
+            continue;
+        }
         const video = document.createElement("video");
         video.loop = video.muted = video.playsInline = true;
-        Object.assign(video.style, {display: "block", width: "100%", height: "auto"});
+        Object.assign(video.style, {width: "100%", height: "auto"});
         video.style.pointerEvents = "auto";
         if (item.source?.has_audio) {
             const playHoverAudio = () => {
@@ -239,7 +260,9 @@ function showPreviews(node, media) {
         state.videos.push(video);
         state.container.append(video);
     }
-    state.widget.hidden = state.container.hidden = state.hidden || !state.videos.length;
+    if (state.videos.length) previews.add(state);
+    else previews.delete(state);
+    updatePreviewVisibility(state);
     updatePlayback(state);
     resizeNode(node);
 }
@@ -273,7 +296,7 @@ app.registerExtension({
                 content: state.hidden ? "Show preview" : "Hide preview",
                 callback: () => {
                     state.hidden = !state.hidden;
-                    state.widget.hidden = state.container.hidden = state.hidden;
+                    updatePreviewVisibility(state);
                     updatePlayback(state);
                     resizeNode(node);
                 },

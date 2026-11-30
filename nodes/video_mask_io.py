@@ -94,13 +94,14 @@ def _history_video_items(paths):
 
 def _media_ui(preview, raw, archive_root=None, source=None):
     original_raw = tuple(Path(path) for path in raw)
+    media_raw = original_raw if all(_media_file(path) for path in original_raw) else ()
     ui = {}
-    if preview is not None:
+    if preview is not None or media_raw:
         token = uuid4().hex
-        media_raw = original_raw if all(_media_file(path) for path in raw) else ()
         _media[token] = (preview, media_raw, archive_root)
         url = f"{_MEDIA_ROUTE}/{token}"
-        item = {"preview": f"{url}/preview", "raw": f"{url}/raw" if media_raw else None}
+        item = {"preview": f"{url}/preview" if preview is not None else None,
+                "raw": f"{url}/raw" if media_raw else None}
         if source is not None:
             item["source"] = source
         ui["mask_video_previews"] = [item]
@@ -134,7 +135,7 @@ async def _serve_media(request):
         raise web.HTTPNotFound()
     preview, raw, archive_root = media
     if request.match_info["kind"] == "preview":
-        if not _media_file(preview):
+        if preview is None or not _media_file(preview):
             raise web.HTTPNotFound()
         return web.FileResponse(preview, headers={"Content-Type": "video/webm", "X-Content-Type-Options": "nosniff"})
     if not raw:
