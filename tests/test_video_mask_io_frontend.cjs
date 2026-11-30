@@ -479,53 +479,67 @@ test("each batch result has its own raw download when available", async () => {
     node.onExecuted({mask_video_previews: [{...media, raw: null}]});
     assert.ok(!menuItems(node).some(item => item.content === "Download raw"));
     const second = {...media, raw: "/logiclite/video-mask/second/raw"};
-    node.onExecuted({mask_video_previews: [media, second]});
-    assert.deepEqual(node.dom[0].container.children.map(element => element.tag), ["video", "video"]);
-    const {submenu} = menuItems(node).find(item => item.content === "Download raw");
-    submenu.options[1].callback();
-    assert.equal(elements.at(-1).href, `/prefix${second.raw}`);
+    for (const withPreview of [true, false]) {
+        const results = [media, second].map(item => withPreview ? item : {...item, preview: null});
+        node.onExecuted({mask_video_previews: results});
+        assert.deepEqual(node.dom[0].container.children.map(element => element.tag), withPreview ? ["video", "video"] : []);
+        const {submenu} = menuItems(node).find(item => item.content === "Download raw");
+        assert.deepEqual(Array.from(submenu.options, item => item.content), ["Result 1", "Result 2"]);
+        submenu.options[1].callback();
+        assert.equal(elements.at(-1).href, `/prefix${second.raw}`);
+    }
 });
 
 test("missing or empty media items do not create preview widgets", async () => {
     const {node} = await fixture(SAVE_ID);
     node.onExecuted({gifs: [{filename: "video.mov", type: "output"}]});
     assert.equal(node.dom.length, 0);
+    assert.deepEqual(menuItems(node), []);
     node.onExecuted({mask_video_previews: [null, {}, {preview: "", raw: null}]});
     assert.equal(node.dom.length, 0);
+    assert.deepEqual(menuItems(node), []);
     node.onExecuted({mask_video_previews: [{preview: undefined, raw: null}, media]});
     assert.equal(node.dom[0].container.children.length, 1);
     assert.equal(node.dom[0].container.children[0].src, `/prefix${media.preview}`);
 });
 
-test("raw-only results show a compact download button without a video", async () => {
+test("raw-only results expose downloads and source info only in the node menu", async () => {
     const {node, elements} = await fixture(SAVE_ID);
+    const baseHeight = node.computeSize()[1];
+    const source = {width: 640, height: 360, fps: 23.976, frames: 12, has_audio: true};
     for (const preview of [null, ""]) {
-        node.onExecuted({mask_video_previews: [{preview, raw: media.raw}]});
+        node.onExecuted({mask_video_previews: [{preview, raw: media.raw, source}]});
         const [widget] = node.dom;
-        assert.equal(widget.hidden, false);
-        const [button] = widget.container.children;
-        assert.deepEqual(widget.container.children.map(element => element.tag), ["button"]);
-        assert.ok(!elements.some(element => element.tag === "video"));
-        assert.equal(button.textContent, "Download raw");
-        assert.equal(widget.options.getMinHeight(), 20 + parseInt(button.style.height, 10));
-        assert.ok(node.size[1] < 460);
-        button.events.click();
+        assert.equal(widget.hidden, true);
+        assert.equal(widget.container.hidden, true);
+        assert.equal(widget.container.children.length, 0);
+        assert.ok(!elements.some(element => element.tag === "button" || element.tag === "video"));
+        assert.equal(widget.options.getMinHeight(), 0);
+        assert.equal(widget.options.getMaxHeight(), 0);
+        assert.equal(node.size[1], baseHeight);
+        const items = menuItems(node);
+        assert.deepEqual(items.map(item => item.content), ["Download raw", "640×360 @ 23.98 fps · 12 frames"]);
+        assert.equal(items[1].disabled, true);
+        items[0].callback();
         const link = elements.at(-1);
+        assert.equal(link.tag, "a");
         assert.equal(link.href, `/prefix${media.raw}`);
         assert.equal(link.download, "");
         assert.ok(link.clicked && link.removed);
     }
-    node.onExecuted({mask_video_previews: [media, {preview: null, raw: media.raw}]});
+    node.onExecuted({mask_video_previews: [media]});
     const [widget] = node.dom;
-    const [video, button] = widget.container.children;
-    assert.deepEqual([video.tag, button.tag], ["video", "button"]);
-    menuItems(node).find(item => item.content === "Hide preview").callback();
-    assert.equal(video.style.display, "none");
-    assert.equal(widget.hidden, false);
-    assert.ok(node.size[1] < 460);
+    const [video] = widget.container.children;
+    node.onExecuted({mask_video_previews: [{preview: null, raw: media.raw}]});
+    assert.equal(video.paused, true);
+    assert.equal(video.src, undefined);
+    assert.equal(widget.hidden, true);
+    assert.equal(node.size[1], baseHeight);
+    assert.deepEqual(menuItems(node).map(item => item.content), ["Download raw"]);
     node.onExecuted({mask_video_previews: [{preview: "", raw: null}]});
     assert.equal(widget.hidden, true);
     assert.equal(widget.container.children.length, 0);
+    assert.deepEqual(menuItems(node), []);
 });
 
 test("既有影片與遮罩節點不被新擴充掛鉤", async () => {

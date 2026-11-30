@@ -10,7 +10,6 @@ const LOAD_SETTINGS = ["video", "source_path", "frame_load_cap", "skip_first_fra
     "force_rate", "custom_width", "custom_height", "sequence_fps", "missing_alpha"];
 const SEQUENCE_FILE = /\.(png|exr)$/i;
 const VIDEO_FILE = /\.(avi|flv|gif|m4v|mkv|mov|mp4|mpeg|mpg|mts|m2ts|ts|webm|wmv)$/i;
-const RAW_DOWNLOAD_HEIGHT = 24;
 const previews = new Set();
 
 function rememberVideo(widget, selected) {
@@ -177,8 +176,7 @@ function updatePlayback(state) {
 }
 
 function updatePreviewVisibility(state) {
-    for (const video of state.videos) video.style.display = state.hidden ? "none" : "block";
-    state.widget.hidden = state.container.hidden = !state.rawOnlyCount && (state.hidden || !state.videos.length);
+    state.widget.hidden = state.container.hidden = state.hidden || !state.videos.length;
 }
 
 function showPreviews(node, media) {
@@ -188,13 +186,13 @@ function showPreviews(node, media) {
     if (!state) {
         const container = document.createElement("div");
         container.style.pointerEvents = "none";
-        state = {node, container, videos: [], raw: [], rawOnlyCount: 0, paused: false, hidden: false, muted: false};
+        state = {node, container, videos: [], paused: false, hidden: false, muted: false};
         const previewHeight = () => {
+            if (state.hidden || !state.videos.length) return 0;
             const padding = (state.widget?.margin ?? 10) * 2;
             const width = Math.max(1, node.size[0] - padding);
-            const videoHeight = state.hidden ? 0 : state.videos.reduce((height, video) =>
+            return padding + state.videos.reduce((height, video) =>
                 height + width * (video.videoHeight / video.videoWidth || 9 / 16), 0);
-            return padding + videoHeight + state.rawOnlyCount * RAW_DOWNLOAD_HEIGHT;
         };
         let lastWidth = node.size[0];
         state.widget = node.addDOMWidget("mask_video_preview", "video", container, {
@@ -209,26 +207,13 @@ function showPreviews(node, media) {
     }
     releaseVideos(state);
     state.raw = media.map(item => item.raw);
-    state.sources = media.filter(item => item.preview).map(item => item.source);
-    state.rawOnlyCount = 0;
+    state.sources = media.map(item => item.source).filter(Boolean);
+    state.hasPreviewAudio = media.some(item => item.preview && item.source?.has_audio);
     for (const item of media) {
-        if (!item.preview) {
-            const button = document.createElement("button");
-            button.type = "button";
-            button.textContent = "Download raw";
-            Object.assign(button.style, {
-                display: "block", width: "100%", height: `${RAW_DOWNLOAD_HEIGHT}px`, boxSizing: "border-box",
-                background: "var(--comfy-input-bg)", color: "var(--input-text)",
-                border: "1px solid var(--border-color)", borderRadius: "4px", cursor: "pointer", pointerEvents: "auto",
-            });
-            button.addEventListener("click", () => downloadFile(api.apiURL(item.raw)));
-            state.container.append(button);
-            state.rawOnlyCount++;
-            continue;
-        }
+        if (!item.preview) continue;
         const video = document.createElement("video");
         video.loop = video.muted = video.playsInline = true;
-        Object.assign(video.style, {width: "100%", height: "auto"});
+        Object.assign(video.style, {display: "block", width: "100%", height: "auto"});
         video.style.pointerEvents = "auto";
         if (item.source?.has_audio) {
             const playHoverAudio = () => {
@@ -285,8 +270,13 @@ app.registerExtension({
         canvas.getNodeMenuOptions = function (node) {
             const options = getNodeMenuOptions.apply(this, arguments);
             const state = node[PREVIEW_STATE];
-            if (!state?.videos.length) return options;
-            const items = [{
+            const hasVideos = Boolean(state?.videos.length);
+            const downloads = (state?.raw ?? []).flatMap((url, index) => url ? [{
+                content: `Result ${index + 1}`, callback: () => downloadFile(api.apiURL(url)),
+            }] : []);
+            if (!hasVideos && !downloads.length) return options;
+            const items = [];
+            if (hasVideos) items.push({
                 content: state.paused ? "Resume preview" : "Pause preview",
                 callback: () => {
                     state.paused = !state.paused;
@@ -308,22 +298,21 @@ app.registerExtension({
                         for (const video of peer.videos) video.currentTime = 0;
                     }
                 },
-            }];
-            const downloads = state.raw.flatMap((url, index) => url ? [{
-                content: `Result ${index + 1}`, callback: () => downloadFile(api.apiURL(url)),
-            }] : []);
+            });
             if (downloads.length === 1) items.push({...downloads[0], content: "Download raw"});
             if (downloads.length > 1) items.push({content: "Download raw", has_submenu: true, submenu: {options: downloads}});
-            const video = state.videos[0];
-            items.push({content: "Open preview", callback: () => window.open(video.src, "_blank", "noopener")},
-                {content: "Save preview", callback: () => downloadFile(video.src, "preview.webm")});
-            if (state.sources.some(source => source?.has_audio)) items.push({
-                content: state.muted ? "Unmute preview" : "Mute preview",
-                callback: () => {
-                    state.muted = !state.muted;
-                    if (state.muted) for (const item of state.videos) item.muted = true;
-                },
-            });
+            if (hasVideos) {
+                const video = state.videos[0];
+                items.push({content: "Open preview", callback: () => window.open(video.src, "_blank", "noopener")},
+                    {content: "Save preview", callback: () => downloadFile(video.src, "preview.webm")});
+                if (state.hasPreviewAudio) items.push({
+                    content: state.muted ? "Unmute preview" : "Mute preview",
+                    callback: () => {
+                        state.muted = !state.muted;
+                        if (state.muted) for (const item of state.videos) item.muted = true;
+                    },
+                });
+            }
             const source = state.sources[0];
             if (source) items.push({disabled: true,
                 content: `${source.width}×${source.height} @ ${Number(source.fps.toFixed(2))} fps` +
