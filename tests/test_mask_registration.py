@@ -33,6 +33,13 @@ MASK_NODES = {
 }
 
 
+CROP_NODES = {
+    "Border Flood Fill (logic lite)": "BorderFloodFill",
+    "Mask Component Filter (logic lite)": "MaskComponentFilter",
+    "Mask BBox (logic lite)": "MaskBBox",
+}
+
+
 def load_package():
     # Stub only external runtime imports; load every real logic_lite node module.
     stubs = {name: ModuleType(name) for name in (
@@ -80,10 +87,12 @@ class MaskRegistrationTests(unittest.TestCase):
             {key: cls.__name__ for key, cls in package._MASK_CLASS.items()},
             MASK_NODES,
         )
-        self.assertEqual(len(package.NODE_CLASS_MAPPINGS), 63 + 20 + 2 + 1 + 1)
-        self.assertEqual(package.NODE_CLASS_MAPPINGS, {**original, **package._MASK_CLASS, **package._VIDEO_IO_CLASS,
+        self.assertEqual(len(package.NODE_CLASS_MAPPINGS), 63 + 20 + len(CROP_NODES) + 2 + 1 + 1)
+        self.assertEqual(package.NODE_CLASS_MAPPINGS, {**original, **package._MASK_CLASS, **package._CROP_CLASS,
+                                                         **package._VIDEO_IO_CLASS,
                                                          **package._LOAD_VIDEO_CLASS, **package._VIDEO_INFO_CLASS})
-        for key in MASK_NODES:
+        self.assertEqual({key: cls.__name__ for key, cls in package._CROP_CLASS.items()}, CROP_NODES)
+        for key in MASK_NODES | CROP_NODES:
             node = package.NODE_CLASS_MAPPINGS[key]
             self.assertIsInstance(node.INPUT_TYPES(), dict)
             self.assertTrue(callable(getattr(node, node.FUNCTION)))
@@ -101,6 +110,7 @@ class MaskRegistrationTests(unittest.TestCase):
             **package._IMAGE_DISPLAY,
             **package._LORA_UTIL_DISPLAY,
             **package._MASK_DISPLAY,
+            **package._CROP_DISPLAY,
             **package._VIDEO_IO_DISPLAY,
             **package._LOAD_VIDEO_DISPLAY,
             **package._VIDEO_INFO_DISPLAY,

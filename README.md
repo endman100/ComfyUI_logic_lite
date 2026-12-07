@@ -8,6 +8,15 @@ For logical operations, `merge_all=false` combines matching batch indices and re
 
 Mask Concat preserves soft values and joins 1..N inputs horizontally, requiring the same B and the same height after optional resizing; widths may differ. It returns the mask and RGB preview, without a `merge_all` switch.
 
+
+### Border flood fill and crop
+
+- **Border Flood Fill** votes on the quantized RGB border (16 levels per channel per bin, median of the winning bin) and returns foreground, background and a 1×1 RGB image for each input. Use four-connected background for the v2b recipe, or select eight-connected background. `X=0` requires an exact RGB match.
+- **Mask Component Filter** closes/opens the foreground, retains eight-connected components at least 8% of the largest area, then follows nearby components within 24 pixels. It returns the kept mask and the paint mask with a 4-pixel fringe. For full-body crops, enable `floor_shadow`, supply the original IMAGE, and use the same X and background connectivity as the border node. Feed the original image, paint mask and the voted RGB IMAGE into **Blend Background**, with inversion off.
+- **Mask BBox** pads the kept mask by 12 pixels and returns exclusive x2/y2 bounds and width/height. Wire x1/y1 and width/height to ImageCrop. It evaluates each mask but the integer sockets return the first crop only, so use batch size one for ImageCrop. Empty masks return the full image.
+
+All three nodes use PyTorch on the input device. The crop changes the output dimensions per image.
+
 CPU checks: `python -B tests/run_cpu_tests.py --comfy-root /path/to/ComfyUI` and `node tests/test_mask_dynamic_inputs.cjs`. The CPU runner uses real PyTorch and AST-loads the existing image tests' reference classes from that ComfyUI checkout with a minimal schema/output adapter; it does not start ComfyUI. Frontend tests simulate connection and workflow restoration events.
 
 新增三個 `mask/video` 節點，輸出皆為原裝置上的 float32 二值 `[T,H,W]`，支援 `[H,W]`（視為單格）、`[T,H,W]`、`[T,H,W,1]` 與清單；清單中的張量沿時間串接。

@@ -82,18 +82,18 @@ class MaskSelectionMaxSize:
             min_size = 0
             min_index = 0
             for index, _mask in enumerate(mask):
-                _mask.size = torch.sum(_mask)
-                if _mask.size > min_size:
-                    min_size = _mask.size
+                area = _mask.sum()
+                if area > min_size:
+                    min_size = area
                     min_index = index
             result = mask[min_index].unsqueeze(0)
         elif isinstance(mask, list): # 判断 mask 是否是数组
             min_size = 0
             min_index = 0
             for index, _mask in enumerate(mask):
-                _mask.size = torch.sum(_mask)
-                if _mask.size > min_size:
-                    min_size = _mask.size
+                area = _mask.sum()
+                if area > min_size:
+                    min_size = area
                     min_index = index
             result = [mask[min_index]]
         else:
@@ -126,18 +126,18 @@ class MaskSelectionMinSize:
             min_size = np.inf
             min_index = 0
             for index, _mask in enumerate(mask):
-                _mask.size = torch.sum(_mask)
-                if _mask.size < min_size:
-                    min_size = _mask.size
+                area = _mask.sum()
+                if area < min_size:
+                    min_size = area
                     min_index = index
             result = mask[min_index].unsqueeze(0)
         elif isinstance(mask, list): # 判断 mask 是否是数组
             min_size = np.inf
             min_index = 0
             for index, _mask in enumerate(mask):
-                _mask.size = torch.sum(_mask)
-                if _mask.size < min_size:
-                    min_size = _mask.size
+                area = _mask.sum()
+                if area < min_size:
+                    min_size = area
                     min_index = index
             result = [mask[min_index]]
         else:
@@ -874,6 +874,9 @@ class ImageMaskBlendBackground:
         bg_h, bg_w = background_images.shape[1], background_images.shape[2]
         if bg_h == target_h and bg_w == target_w:
             return background_images
+        if bg_h == bg_w == 1:
+            # Keep a solid colour exact when SaveImage converts to uint8.
+            return background_images.expand(-1, target_h, target_w, -1)
 
         scale = max(target_h / bg_h, target_w / bg_w)
         resized_h = max(target_h, int(np.ceil(bg_h * scale)))
